@@ -98,15 +98,17 @@
         </div>
       </div>
     </el-dialog>
+    <UpdateDialog :state="updaterState" :current-version="appVersion" />
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from "vue";
+import { ref, onMounted, onBeforeUnmount } from "vue";
 import { useNotesStore } from "./stores/notes";
 import NoteList from "./components/NoteList.vue";
 import NoteEditor from "./components/NoteEditor.vue";
 import TitleBar from "./components/TitleBar.vue";
+import UpdateDialog from "./components/update/UpdateDialog.vue";
 import { storeToRefs } from "pinia";
 import { ElMessage } from "element-plus";
 import {
@@ -128,6 +130,10 @@ const sidebarCollapsed = ref(false);
 const showSettings = ref(false);
 const appVersion = ref("");
 const versionError = ref(false);
+const updaterState = ref({ status: "idle", visible: false });
+const handleUpdaterState = (_event, state) => {
+  updaterState.value = state;
+};
 
 const loadAppVersion = async () => {
   try {
@@ -172,6 +178,8 @@ const formatOpacity = (value) => {
 };
 
 onMounted(async () => {
+  ipcRenderer.on("updater-state", handleUpdaterState);
+  updaterState.value = await ipcRenderer.invoke("get-updater-state");
   loadAppVersion();
   await notesStore.loadTheme();
   await notesStore.loadNotes();
@@ -180,6 +188,10 @@ onMounted(async () => {
   if (notesStore.notes.length > 0) {
     notesStore.setCurrentNote(notesStore.notes[0]);
   }
+});
+
+onBeforeUnmount(() => {
+  ipcRenderer.removeListener("updater-state", handleUpdaterState);
 });
 </script>
 

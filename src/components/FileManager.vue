@@ -1,19 +1,19 @@
 <template>
   <div class="file-manager">
     <div class="file-header">
-      <h3>
+      <div class="file-heading">
         <el-icon><Paperclip /></el-icon>
         附件管理
-      </h3>
+      </div>
       <div class="file-actions">
         <el-button
-          type="success"
-          :icon="FolderOpened"
+          :icon="Setting"
           size="small"
-          @click="handleSelectSaveLocation"
-        >
-          选择保存位置
-        </el-button>
+          circle
+          title="附件设置"
+          aria-label="附件设置"
+          @click="settingsVisible = true"
+        />
       </div>
     </div>
 
@@ -26,8 +26,8 @@
       @dragleave.prevent="handleDragLeave"
     >
       <el-icon class="drop-icon"><Upload /></el-icon>
-      <p>点击或拖拽文件到这里上传</p>
-      <p class="drop-hint">支持多文件上传</p>
+      <div>点击或拖拽文件到这里上传</div>
+      <div class="drop-hint">支持多文件上传</div>
     </div>
 
     <div class="file-filters">
@@ -112,6 +112,7 @@
         </div>
       </div>
     </el-dialog>
+    <AttachmentSettings v-model="settingsVisible" />
   </div>
 </template>
 
@@ -132,9 +133,11 @@ import {
   Files,
   Warning,
   More,
+  Setting,
 } from "@element-plus/icons-vue";
 import { useNotesStore } from "../stores/notes";
 import { storeToRefs } from "pinia";
+import AttachmentSettings from "./attachments/AttachmentSettings.vue";
 
 const { ipcRenderer } = window.require("electron");
 
@@ -143,7 +146,7 @@ const { currentNote } = storeToRefs(notesStore);
 
 const isDragging = ref(false);
 const selectedCategory = ref("all");
-const customSavePath = ref(null);
+const settingsVisible = ref(false);
 const previewVisible = ref(false);
 const previewFile = ref(null);
 const previewType = ref(null);
@@ -162,14 +165,6 @@ const handleSelectFiles = async () => {
   const result = await ipcRenderer.invoke("select-files");
   if (result.success && !result.cancelled && result.files.length > 0) {
     await uploadFiles(result.files);
-  }
-};
-
-const handleSelectSaveLocation = async () => {
-  const result = await ipcRenderer.invoke("select-save-location");
-  if (result.success && !result.cancelled) {
-    customSavePath.value = result.path;
-    ElMessage.success(`已设置保存位置: ${result.path}`);
   }
 };
 
@@ -194,53 +189,9 @@ const uploadFiles = async (filePaths) => {
     return;
   }
 
-  for (const filePath of filePaths) {
-    try {
-      const result = await ipcRenderer.invoke(
-        "copy-file-to-attachments",
-        filePath,
-        customSavePath.value,
-      );
-
-      if (result.success) {
-        result.file.category = autoClassifyFile(result.file);
-        notesStore.addAttachment(currentNote.value.id, result.file);
-        ElMessage.success(`文件 ${result.file.name} 上传成功`);
-      } else {
-        ElMessage.error(`文件上传失败: ${result.error}`);
-      }
-    } catch (error) {
-      ElMessage.error(`文件上传失败: ${error.message}`);
-    }
-  }
-};
-
-const autoClassifyFile = (file) => {
-  const imageTypes = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico"];
-  const documentTypes = [
-    "pdf",
-    "doc",
-    "docx",
-    "xls",
-    "xlsx",
-    "ppt",
-    "pptx",
-    "txt",
-    "md",
-    "csv",
-  ];
-  const videoTypes = ["mp4", "avi", "mkv", "mov", "wmv", "flv", "webm"];
-  const audioTypes = ["mp3", "wav", "flac", "aac", "m4a", "ogg"];
-  const archiveTypes = ["zip", "rar", "7z", "tar", "gz"];
-
-  const type = file.type.toLowerCase();
-
-  if (imageTypes.includes(type)) return "图片";
-  if (documentTypes.includes(type)) return "文档";
-  if (videoTypes.includes(type)) return "视频";
-  if (audioTypes.includes(type)) return "音频";
-  if (archiveTypes.includes(type)) return "压缩包";
-  return "其他";
+  const result = await notesStore.uploadAttachments(currentNote.value.id, filePaths);
+  if (result.count) ElMessage.success(`已添加 ${result.count} 个附件`);
+  if (result.errors.length) ElMessage.error(`部分附件添加失败：${result.errors.join("；")}`);
 };
 
 const handlePreview = async (file) => {
@@ -353,6 +304,7 @@ const formatFileSize = (bytes) => {
 };
 
 const formatTime = (time) => {
+  if (!time || Number.isNaN(new Date(time).getTime())) return "时间未知";
   const date = new Date(time);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
     date.getDate(),
@@ -378,11 +330,12 @@ const formatTime = (time) => {
   margin-bottom: 20px;
 }
 
-.file-header h3 {
+.file-heading {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 18px;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -423,7 +376,7 @@ const formatTime = (time) => {
   color: var(--accent-color);
 }
 
-.drop-zone p {
+.drop-zone > div {
   margin: 5px 0;
   color: var(--text-secondary);
 }

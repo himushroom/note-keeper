@@ -1,6 +1,6 @@
 {
   "name": "note-keeper",
-  "version": "1.0.23",
+  "version": "1.0.24",
   "description": "一个功能完善的桌面笔记应用",
   "main": "electron/main.js",
   "scripts": {

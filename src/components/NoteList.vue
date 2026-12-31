@@ -156,6 +156,9 @@
             }"
             @click="handleSelectNote(note)"
           >
+            <div v-if="note.isPinned" class="pinned-indicator" title="已置顶">
+              <el-icon><PinIcon /></el-icon>
+            </div>
             <el-checkbox :value="note.id" class="note-checkbox" @click.stop />
 
             <div class="note-content">
@@ -187,6 +190,15 @@
               </div>
             </div>
 
+            <el-button
+              class="pin-btn"
+              :icon="PinIcon"
+              :title="note.isPinned ? '取消置顶' : '置顶笔记'"
+              :aria-label="note.isPinned ? '取消置顶' : '置顶笔记'"
+              circle
+              size="small"
+              @click.stop="handleTogglePin(note)"
+            />
             <el-button
               class="delete-btn"
               type="danger"
@@ -230,6 +242,7 @@ import {
   Edit,
   Search,
 } from "@element-plus/icons-vue";
+import PinIcon from "./icons/PinIcon.vue";
 
 defineProps({
   collapsed: {
@@ -250,19 +263,26 @@ const searchKeyword = ref("");
 const filteredNotes = computed(() => {
   const keyword = searchKeyword.value.trim().toLocaleLowerCase();
 
-  if (keyword) {
-    return notes.value.filter((note) => {
-      if (note.type !== "text") return false;
-
-      const title = (note.title || "").toLocaleLowerCase();
-      const content = getPlainText(note.content).toLocaleLowerCase();
-      return title.includes(keyword) || content.includes(keyword);
-    });
-  }
-
-  if (currentCategory.value === null) return notes.value;
-  return notes.value.filter((note) => note.category === currentCategory.value);
+  return notes.value
+    .filter((note) => {
+      if (keyword) {
+        if (note.type !== "text") return false;
+        const title = (note.title || "").toLocaleLowerCase();
+        const content = getPlainText(note.content).toLocaleLowerCase();
+        return title.includes(keyword) || content.includes(keyword);
+      }
+      return currentCategory.value === null || note.category === currentCategory.value;
+    })
+    .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
 });
+
+const handleTogglePin = async (note) => {
+  try {
+    await notesStore.toggleNotePin(note.id);
+  } catch (error) {
+    ElMessage.error(`保存失败：${error.message}`);
+  }
+};
 
 const getPlainText = (content) => {
   if (!content) return "";
@@ -700,6 +720,27 @@ const handleDeleteCategory = async (category) => {
   border-color: var(--note-card-hover-border);
 }
 
+.pinned-indicator {
+  position: absolute;
+  top: 16px;
+  right: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent-color);
+  color: #ffffff;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.note-item:hover .pinned-indicator,
+.note-item:has(.pin-btn:focus-visible) .pinned-indicator {
+  opacity: 0;
+}
+
 .note-item.active {
   border-color: var(--accent-color);
   background: linear-gradient(135deg, var(--accent-soft-bg) 0%, rgba(169, 140, 255, 0.08) 100%);
@@ -774,6 +815,35 @@ const handleDeleteCategory = async (category) => {
 .note-time {
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.pin-btn.el-button {
+  position: absolute;
+  top: 15px;
+  right: 48px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+  color: #409eff !important;
+  background: var(--tag-primary-bg) !important;
+  border-color: var(--tag-primary-border) !important;
+}
+
+.pin-btn.el-button:hover,
+.pin-btn.el-button:focus {
+  color: #409eff !important;
+  background: var(--accent-soft-bg) !important;
+  border-color: #409eff !important;
+}
+
+.pin-btn :deep(.el-icon) {
+  color: #409eff;
+}
+
+.note-item:hover .pin-btn,
+.pin-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .delete-btn {

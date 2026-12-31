@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
+import { classifyFile } from "../components/attachments/files";
 
 const { ipcRenderer } = window.require("electron");
 
@@ -12,6 +13,8 @@ export const useNotesStore = defineStore("notes", () => {
   const autoLaunch = ref(true);
   const theme = ref("light");
   const noteSearchRequest = ref({ keyword: "", requestId: 0 });
+  let migratingAttachments = false;
+  let saveDeferred = false;
 
   const applyTheme = (nextTheme) => {
     const normalizedTheme = nextTheme === "dark" ? "dark" : "light";
@@ -63,6 +66,10 @@ export const useNotesStore = defineStore("notes", () => {
   };
 
   const saveNotesToFile = async () => {
+    if (migratingAttachments) {
+      saveDeferred = true;
+      return;
+    }
     const serializableNotes = notes.value.map((note) => {
       const attachments = (note.attachments || []).map((att) => ({
         id: att.id,
@@ -71,7 +78,7 @@ export const useNotesStore = defineStore("notes", () => {
         size: att.size,
         type: att.type,
         category: att.category,
-        uploadedAt: att.uploadedAt,
+        uploadTime: att.uploadTime,
       }));
 
       return {
@@ -84,13 +91,37 @@ export const useNotesStore = defineStore("notes", () => {
           : {}),
         canvasData: note.canvasData,
         category: note.category || null,
+        ...(Object.hasOwn(note, "isFavorite") ? { isFavorite: note.isFavorite } : {}),
+        isPinned: note.isPinned === true,
         attachments,
         createdAt: note.createdAt,
         updatedAt: note.updatedAt,
       };
     });
 
-    await ipcRenderer.invoke("save-notes", serializableNotes);
+    const payload = JSON.parse(JSON.stringify(serializableNotes));
+    const result = await ipcRenderer.invoke("save-notes", payload);
+    if (!result.success) throw new Error(result.error);
+  };
+
+  const migrateAttachments = async (targetDir) => {
+    migratingAttachments = true;
+    try {
+      const result = await ipcRenderer.invoke("migrate-attachments", targetDir);
+      if (!result.success) throw new Error(result.error);
+      for (const note of notes.value) {
+        for (const file of note.attachments || []) {
+          if (result.paths[file.path]) file.path = result.paths[file.path];
+        }
+      }
+      return result;
+    } finally {
+      migratingAttachments = false;
+      if (saveDeferred) {
+        saveDeferred = false;
+        await saveNotesToFile();
+      }
+    }
   };
 
   const createNote = (type = "text") => {
@@ -112,6 +143,7 @@ export const useNotesStore = defineStore("notes", () => {
             }
           : null,
       category: null,
+      isPinned: false,
       attachments: [],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -131,6 +163,19 @@ export const useNotesStore = defineStore("notes", () => {
         updatedAt: new Date().toISOString(),
       });
       saveNotesToFile();
+    }
+  };
+
+  const toggleNotePin = async (id) => {
+    const note = notes.value.find((item) => item.id === id);
+    if (!note) return;
+    const previousValue = note.isPinned === true;
+    note.isPinned = !previousValue;
+    try {
+      await saveNotesToFile();
+    } catch (error) {
+      note.isPinned = previousValue;
+      throw error;
     }
   };
 
@@ -179,7 +224,7 @@ export const useNotesStore = defineStore("notes", () => {
     await ipcRenderer.invoke("set-window-opacity", clampedOpacity);
   };
 
-  const addAttachment = (noteId, file) => {
+  const addAttachment = async (noteId, file) => {
     const note = notes.value.find((n) => n.id === noteId);
     if (note) {
       if (!note.attachments) {
@@ -187,8 +232,34 @@ export const useNotesStore = defineStore("notes", () => {
       }
       note.attachments.push(file);
       note.updatedAt = new Date().toISOString();
-      saveNotesToFile();
+      await saveNotesToFile();
     }
+  };
+
+  const uploadAttachments = async (noteId, filePaths) => {
+    const errors = [];
+    let count = 0;
+    for (const filePath of filePaths) {
+      const result = await ipcRenderer.invoke("copy-file-to-attachments", filePath);
+      if (!result.success) {
+        errors.push(result.error);
+        continue;
+      }
+      const note = notes.value.find((item) => item.id === noteId);
+      if (!note) {
+        await ipcRenderer.invoke("delete-file", result.file.path);
+        errors.push("笔记已删除");
+        continue;
+      }
+      result.file.category = classifyFile(result.file.type);
+      try {
+        await addAttachment(noteId, result.file);
+        count += 1;
+      } catch (error) {
+        errors.push(`${result.file.name}：附件已复制，但笔记保存失败（${error.message}）`);
+      }
+    }
+    return { count, errors };
   };
 
   const deleteAttachment = async (noteId, fileId) => {
@@ -197,10 +268,11 @@ export const useNotesStore = defineStore("notes", () => {
       const fileIndex = note.attachments.findIndex((f) => f.id === fileId);
       if (fileIndex !== -1) {
         const file = note.attachments[fileIndex];
-        await ipcRenderer.invoke("delete-file", file.path);
+        const result = await ipcRenderer.invoke("delete-file", file.path);
+        if (!result.success) throw new Error(result.error);
         note.attachments.splice(fileIndex, 1);
         note.updatedAt = new Date().toISOString();
-        saveNotesToFile();
+        await saveNotesToFile();
       }
     }
   };
@@ -267,6 +339,7 @@ export const useNotesStore = defineStore("notes", () => {
     toggleTheme,
     createNote,
     updateNote,
+    toggleNotePin,
     deleteNote,
     deleteNotes,
     setCurrentNote,
@@ -274,7 +347,9 @@ export const useNotesStore = defineStore("notes", () => {
     toggleAlwaysOnTop,
     setWindowOpacity,
     saveNotesToFile,
+    migrateAttachments,
     addAttachment,
+    uploadAttachments,
     deleteAttachment,
     updateAttachment,
     addCategory,

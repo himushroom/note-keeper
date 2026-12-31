@@ -1,4 +1,14 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray, dialog } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  Tray,
+  dialog,
+  shell,
+  clipboard,
+  nativeImage,
+} = require("electron");
 const path = require("path");
 const fs = require("fs");
 const { setupUpdater } = require("./updater");
@@ -7,11 +17,29 @@ let mainWindow;
 let tray = null;
 let updater;
 
+if (!app.isPackaged && process.env.NOTEKEEPER_DEV_USER_DATA) {
+  app.setPath("userData", path.resolve(process.env.NOTEKEEPER_DEV_USER_DATA));
+}
+
 // 数据存储路径
 const DATA_DIR = path.join(app.getPath("userData"), "notes");
 const NOTES_FILE = path.join(DATA_DIR, "notes.json");
 const FILES_DIR = path.join(DATA_DIR, "attachments"); // 附件存储目录
 const SETTINGS_FILE = path.join(DATA_DIR, "settings.json"); // 应用设置文件
+
+function getAttachmentsDir() {
+  return (readSettings() || {}).attachmentsDir || FILES_DIR;
+}
+
+function writeFileAtomically(filePath, content) {
+  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(temporaryPath, content);
+    fs.renameSync(temporaryPath, filePath);
+  } finally {
+    if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+  }
+}
 
 // 确保数据目录存在
 if (!fs.existsSync(DATA_DIR)) {
@@ -118,7 +146,7 @@ function createWindow() {
 
   // 开发环境
   if (process.env.NODE_ENV === "development" || !app.isPackaged) {
-    mainWindow.loadURL("http://localhost:5173");
+    mainWindow.loadURL(process.env.NOTEKEEPER_DEV_SERVER_URL || "http://localhost:5173");
     mainWindow.webContents.openDevTools();
   } else {
     // 生产环境
@@ -264,9 +292,28 @@ ipcMain.handle("window-close", () => {
 // IPC 处理：获取当前应用版本
 ipcMain.handle("get-app-version", () => app.getVersion());
 
+ipcMain.handle("copy-image-to-clipboard", (_event, imageData) => {
+  try {
+    if (typeof imageData !== "string" || !imageData.startsWith("data:image/")) {
+      throw new Error("图片数据无效");
+    }
+    const image = nativeImage.createFromDataURL(imageData);
+    if (image.isEmpty()) throw new Error("图片格式不受支持");
+    clipboard.writeImage(image);
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
 ipcMain.handle("check-for-updates", () => {
   updater.checkForUpdates(true);
 });
+
+ipcMain.handle("get-updater-state", () => updater.getState());
+ipcMain.handle("download-update", () => updater.download());
+ipcMain.handle("install-update", () => updater.install());
+ipcMain.handle("dismiss-update", () => updater.dismiss());
 
 // IPC 处理：获取开机自启状态
 ipcMain.handle("get-auto-launch", () => {
@@ -325,7 +372,7 @@ ipcMain.handle("set-window-opacity", (event, opacity) => {
 // IPC 处理：保存笔记数据
 ipcMain.handle("save-notes", (event, notes) => {
   try {
-    fs.writeFileSync(NOTES_FILE, JSON.stringify(notes, null, 2), "utf-8");
+    writeFileAtomically(NOTES_FILE, JSON.stringify(notes, null, 2));
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };
@@ -403,13 +450,17 @@ ipcMain.handle(
       const uniqueFileName = `${nameWithoutExt}_${timestamp}${ext}`;
 
       // 使用自定义路径或默认附件目录
-      const targetDir = customPath || FILES_DIR;
+      const targetDir = customPath || getAttachmentsDir();
       if (!fs.existsSync(targetDir)) {
         fs.mkdirSync(targetDir, { recursive: true });
       }
 
-      const targetPath = path.join(targetDir, uniqueFileName);
-      fs.copyFileSync(sourceFile, targetPath);
+      let targetPath = path.join(targetDir, uniqueFileName);
+      let suffix = 1;
+      while (fs.existsSync(targetPath)) {
+        targetPath = path.join(targetDir, `${nameWithoutExt}_${timestamp}_${suffix++}${ext}`);
+      }
+      fs.copyFileSync(sourceFile, targetPath, fs.constants.COPYFILE_EXCL);
 
       // 获取文件信息
       const stats = fs.statSync(targetPath);
@@ -419,7 +470,7 @@ ipcMain.handle(
         file: {
           id: `file_${timestamp}_${Math.random().toString(36).substr(2, 9)}`,
           name: fileName,
-          uniqueName: uniqueFileName,
+          uniqueName: path.basename(targetPath),
           path: targetPath,
           size: stats.size,
           type: ext.toLowerCase().replace(".", ""),
@@ -518,5 +569,90 @@ ipcMain.handle("open-file-location", async (event, filePath) => {
 
 // IPC 处理：获取附件目录路径
 ipcMain.handle("get-attachments-dir", () => {
-  return { success: true, path: FILES_DIR };
+  return { success: true, path: getAttachmentsDir() };
+});
+
+ipcMain.handle("open-attachments-dir", async () => {
+  try {
+    const directory = getAttachmentsDir();
+    fs.mkdirSync(directory, { recursive: true });
+    const error = await shell.openPath(directory);
+    return error ? { success: false, error } : { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle("migrate-attachments", (_event, targetDir) => {
+  const copied = [];
+  const moved = new Map();
+  let preserveCopies = false;
+  try {
+    if (!path.isAbsolute(targetDir)) throw new Error("请选择有效的保存目录");
+    fs.mkdirSync(targetDir, { recursive: true });
+    const notes = fs.existsSync(NOTES_FILE)
+      ? JSON.parse(fs.readFileSync(NOTES_FILE, "utf8"))
+      : [];
+    for (const note of notes) {
+      for (const file of note.attachments || []) {
+        const source = file.path;
+        if (path.resolve(path.dirname(source)).toLowerCase() === path.resolve(targetDir).toLowerCase()) {
+          continue;
+        }
+        if (!moved.has(source)) {
+          const ext = path.extname(source);
+          const base = path.basename(source, ext);
+          let destination = path.join(targetDir, path.basename(source));
+          let index = 1;
+          while (fs.existsSync(destination)) {
+            destination = path.join(targetDir, `${base}_${index++}${ext}`);
+          }
+          fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
+          copied.push(destination);
+          moved.set(source, destination);
+        }
+        file.path = moved.get(source);
+      }
+    }
+    const oldNotes = fs.existsSync(NOTES_FILE) ? fs.readFileSync(NOTES_FILE) : null;
+    const settings = readSettings() || {};
+    try {
+      writeFileAtomically(NOTES_FILE, JSON.stringify(notes, null, 2));
+      writeFileAtomically(
+        SETTINGS_FILE,
+        JSON.stringify({ ...settings, attachmentsDir: targetDir }, null, 2),
+      );
+    } catch (error) {
+      try {
+        if (oldNotes) writeFileAtomically(NOTES_FILE, oldNotes);
+      } catch (rollbackError) {
+        preserveCopies = true;
+        throw new Error(`保存失败且无法恢复笔记记录，已保留新旧附件副本：${rollbackError.message}`);
+      }
+      throw error;
+    }
+    const cleanupErrors = [];
+    for (const source of moved.keys()) {
+      try {
+        fs.unlinkSync(source);
+      } catch (error) {
+        cleanupErrors.push(source);
+      }
+    }
+    return {
+      success: true,
+      path: targetDir,
+      paths: Object.fromEntries(moved),
+      cleanupErrors,
+    };
+  } catch (error) {
+    for (const destination of preserveCopies ? [] : copied) {
+      try {
+        fs.unlinkSync(destination);
+      } catch (cleanupError) {
+        console.error("无法清理迁移副本：", destination, cleanupError);
+      }
+    }
+    return { success: false, error: error.message };
+  }
 });

@@ -56,12 +56,17 @@
         </el-button>
 
         <span class="save-status">{{ saveStatus }}</span>
+        <span class="last-edited">最后编辑：{{ lastEdited }}</span>
       </div>
     </div>
 
     <div class="editor-content">
       <div class="content-layout" :class="{ 'with-files': showFiles }">
-        <div class="editor-area">
+        <div
+          class="editor-area"
+          @dragover.capture="handleEditorDragOver"
+          @drop.capture="handleEditorDrop"
+        >
           <TextEditor
             v-if="currentNote.type === 'text'"
             :note="currentNote"
@@ -90,6 +95,7 @@ import CanvasEditor from "./CanvasEditor.vue";
 import FileManager from "./FileManager.vue";
 import { Document, Brush, Paperclip, Download } from "@element-plus/icons-vue";
 import html2canvas from "html2canvas";
+import { isImageFile } from "./attachments/files";
 
 const notesStore = useNotesStore();
 const { currentNote, categories } = storeToRefs(notesStore);
@@ -102,6 +108,35 @@ const showFiles = ref(false);
 const attachmentCount = computed(() => {
   return currentNote.value?.attachments?.length || 0;
 });
+const lastEdited = computed(() => {
+  const value = currentNote.value?.updatedAt;
+  if (!value || Number.isNaN(new Date(value).getTime())) return "暂无记录";
+  return new Date(value).toLocaleString("zh-CN", { hour12: false });
+});
+
+const handleEditorDragOver = (event) => {
+  if (Array.from(event.dataTransfer?.types || []).includes("Files")) {
+    event.preventDefault();
+  }
+};
+
+const handleEditorDrop = async (event) => {
+  const files = Array.from(event.dataTransfer?.files || []);
+  const attachments = files.filter((file) => !isImageFile(file));
+  if (!attachments.length || !currentNote.value) return;
+  if (!files.some(isImageFile)) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  const paths = attachments.map((file) => file.path).filter(Boolean);
+  if (paths.length !== attachments.length) {
+    ElMessage.warning("部分文件无法读取路径，未能添加");
+  }
+  if (!paths.length) return;
+  const result = await notesStore.uploadAttachments(currentNote.value.id, paths);
+  if (result.count) ElMessage.success(`已添加 ${result.count} 个附件`);
+  if (result.errors.length) ElMessage.error(`部分附件添加失败：${result.errors.join("；")}`);
+};
 
 watch(
   currentNote,
@@ -357,6 +392,12 @@ const exportAsImage = async () => {
 .save-status {
   font-size: 13px;
   color: var(--success-color);
+}
+
+.last-edited {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .editor-content {

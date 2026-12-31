@@ -6,7 +6,10 @@ export default defineConfig({
   plugins: [vue()],
   base: './',
   server: {
-    port: 5173
+    port: 5173,
+    watch: {
+      ignored: ['**/dist_electron/**', '**/release/**']
+    }
   },
   resolve: {
     alias: {

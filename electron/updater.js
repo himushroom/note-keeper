@@ -1,126 +1,109 @@
 const { autoUpdater } = require("electron-updater");
 
-function setupUpdater({ app, dialog, getWindow }) {
-  let checking = false;
-  let downloading = false;
-  let downloaded = false;
+function setupUpdater({ app, getWindow }) {
+  let state = { status: "idle", version: null, releaseNotes: null, progress: null };
   let manualCheck = false;
-  let prompting = false;
+  let visible = false;
 
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
 
-  const showMessage = (options) => {
+  const publish = (updates = {}) => {
+    state = { ...state, ...updates };
     const window = getWindow();
-    return window && !window.isDestroyed()
-      ? dialog.showMessageBox(window, options)
-      : dialog.showMessageBox(options);
-  };
-
-  const promptInstall = async () => {
-    if (prompting) return;
-    prompting = true;
-    const { response } = await showMessage({
-      type: "info",
-      title: "更新已准备好",
-      message: "新版本已下载完成，是否立即重启安装？",
-      detail: "请先完成正在编辑的内容。",
-      buttons: ["重启安装", "稍后安装"],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    prompting = false;
-
-    if (response === 0) {
-      app.isQuitting = true;
-      autoUpdater.quitAndInstall();
+    if (window && !window.isDestroyed()) {
+      window.webContents.send("updater-state", { ...state, visible });
     }
   };
 
-  autoUpdater.on("update-available", async (info) => {
-    checking = false;
+  const show = () => {
+    visible = true;
+    const window = getWindow();
+    if (window && !window.isDestroyed()) {
+      window.show();
+      window.focus();
+    }
+    publish();
+  };
+
+  autoUpdater.on("update-available", (info) => {
     manualCheck = false;
-    prompting = true;
-    const { response } = await showMessage({
-      type: "info",
-      title: "发现新版本",
-      message: `发现新版本 ${info.version}，是否下载？`,
-      buttons: ["下载更新", "稍后再说"],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    prompting = false;
-
-    if (response === 0) {
-      downloading = true;
-      autoUpdater.downloadUpdate().catch(() => {});
-    }
+    state = {
+      status: "available",
+      version: info.version,
+      releaseNotes: info.releaseNotes || null,
+      progress: null,
+    };
+    show();
   });
 
   autoUpdater.on("update-not-available", () => {
-    checking = false;
-    if (manualCheck) {
-      showMessage({
-        type: "info",
-        title: "检查更新",
-        message: "当前已是最新版本。",
-      });
-    }
+    publish({ status: "current" });
+    if (manualCheck) show();
     manualCheck = false;
+  });
+
+  autoUpdater.on("download-progress", (progress) => {
+    publish({
+      status: "downloading",
+      progress: {
+        percent: progress.percent,
+        transferred: progress.transferred,
+        total: progress.total,
+        bytesPerSecond: progress.bytesPerSecond,
+      },
+    });
   });
 
   autoUpdater.on("update-downloaded", () => {
-    downloading = false;
-    downloaded = true;
-    promptInstall();
+    publish({ status: "downloaded" });
+    show();
   });
 
   autoUpdater.on("error", (error) => {
-    const shouldNotify = manualCheck || downloading;
-    checking = false;
-    downloading = false;
-    manualCheck = false;
+    const notify = manualCheck || state.status === "downloading";
     console.error("自动更新失败：", error);
-    if (shouldNotify) {
-      showMessage({
-        type: "error",
-        title: "更新失败",
-        message: "检查或下载更新失败，请检查网络后重试。",
-      });
-    }
+    publish({ status: "error", error: error.message });
+    if (notify) show();
+    manualCheck = false;
   });
 
   const checkForUpdates = (manual = false) => {
+    if (manual) show();
+    if (["checking", "available", "downloading", "downloaded"].includes(state.status)) return;
     if (!app.isPackaged) {
-      if (manual) {
-        showMessage({
-          type: "info",
-          title: "检查更新",
-          message: "开发环境不支持自动更新。",
-        });
-      }
-      return;
-    }
-    if (downloaded) {
-      if (manual) promptInstall();
-      return;
-    }
-    if (checking || downloading || prompting) {
-      if (manual) {
-        showMessage({
-          type: "info",
-          title: "检查更新",
-          message: "正在处理更新，请稍候。",
-        });
-      }
+      if (manual) publish({ status: "unsupported" });
       return;
     }
     manualCheck = manual;
-    checking = true;
+    publish({ status: "checking", error: null });
     autoUpdater.checkForUpdates().catch(() => {});
   };
 
-  return { checkForUpdates };
+  const download = () => {
+    if (state.status !== "available") return;
+    publish({ status: "downloading", progress: null });
+    autoUpdater.downloadUpdate().catch(() => {});
+  };
+
+  const install = () => {
+    if (state.status !== "downloaded") return;
+    app.isQuitting = true;
+    autoUpdater.quitAndInstall();
+  };
+
+  const dismiss = () => {
+    visible = false;
+    publish();
+  };
+
+  return {
+    checkForUpdates,
+    download,
+    install,
+    dismiss,
+    getState: () => ({ ...state, visible }),
+  };
 }
 
 module.exports = { setupUpdater };

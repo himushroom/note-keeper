@@ -28,6 +28,35 @@
 
     <div ref="editorRef" class="quill-editor"></div>
 
+    <transition name="image-actions">
+      <div
+        v-if="hoveredImage"
+        ref="imageActionsRef"
+        class="inline-image-actions"
+        :style="imageActionsStyle"
+        @mousedown.prevent
+        @mouseleave="handleImageActionsLeave"
+      >
+        <el-button
+          :icon="CopyDocument"
+          size="small"
+          circle
+          title="复制图片"
+          aria-label="复制图片"
+          @click.stop="copyInlineImage"
+        />
+        <el-button
+          :icon="Delete"
+          size="small"
+          type="danger"
+          circle
+          title="删除图片"
+          aria-label="删除图片"
+          @click.stop="deleteInlineImage"
+        />
+      </div>
+    </transition>
+
     <div class="shortcuts-hint">
       <el-text size="small" type="info">
         快捷键: Ctrl+B(加粗) | Ctrl+I(斜体) | Ctrl+U(下划线) | Ctrl+S(保存)
@@ -132,7 +161,7 @@ import Quill from "quill";
 import "quill/dist/quill.snow.css";
 import { storeToRefs } from "pinia";
 import { useNotesStore } from "../stores/notes";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { createMarkdownBindings } from "./text-editor/markdown-shortcuts.mjs";
 import MarkdownHelpDialog from "./text-editor/MarkdownHelpDialog.vue";
 import {
@@ -147,6 +176,8 @@ import {
   RefreshRight,
   Refresh,
   QuestionFilled,
+  CopyDocument,
+  Delete,
 } from "@element-plus/icons-vue";
 
 const { ipcRenderer } = window.require("electron");
@@ -171,12 +202,16 @@ const previewImages = ref([]);
 const previewImageIndex = ref(0);
 const previewStageRef = ref(null);
 const previewImageRef = ref(null);
+const hoveredImage = ref(null);
+const imageActionsRef = ref(null);
+const imageActionsStyle = ref({});
 const previewScale = ref(1);
 const previewRotation = ref(0);
 const previewTranslateX = ref(0);
 const previewTranslateY = ref(0);
 const previewNaturalWidth = ref(0);
 const previewNaturalHeight = ref(0);
+const previewStageSize = ref({ width: 0, height: 0 });
 const isPreviewDragging = ref(false);
 const markdownHelpVisible = ref(false);
 const markdownAutoConvert = computed(() => props.note.markdownAutoConvert !== false);
@@ -185,6 +220,7 @@ let isUpdating = false;
 let searchSelectTimer = null;
 let previewDragStart = null;
 let previewDragTarget = null;
+let previewStageObserver = null;
 
 const searchCountLabel = computed(() => {
   if (!searchKeyword.value.trim()) return "";
@@ -195,15 +231,39 @@ const searchCountLabel = computed(() => {
 const previewImageSrc = computed(() => previewImages.value[previewImageIndex.value] || "");
 
 const previewFitScale = computed(() => {
-  const stage = previewStageRef.value;
-  if (!stage || !previewNaturalWidth.value || !previewNaturalHeight.value) return 1;
+  const { width, height } = previewStageSize.value;
+  if (!width || !height || !previewNaturalWidth.value || !previewNaturalHeight.value) {
+    return 1;
+  }
 
   return Math.min(
     1,
-    stage.clientWidth / previewNaturalWidth.value,
-    stage.clientHeight / previewNaturalHeight.value,
+    width / previewNaturalWidth.value,
+    height / previewNaturalHeight.value,
   );
 });
+
+watch(previewStageRef, (stage, previousStage) => {
+  if (previousStage && previewStageObserver) {
+    previewStageObserver.unobserve(previousStage);
+  }
+  if (!stage) {
+    previewStageSize.value = { width: 0, height: 0 };
+    return;
+  }
+  if (!previewStageObserver) {
+    previewStageObserver = new ResizeObserver(() => {
+      if (previewStageRef.value) {
+        previewStageSize.value = {
+          width: previewStageRef.value.clientWidth,
+          height: previewStageRef.value.clientHeight,
+        };
+      }
+    });
+  }
+  previewStageSize.value = { width: stage.clientWidth, height: stage.clientHeight };
+  previewStageObserver.observe(stage);
+}, { flush: "post" });
 
 const previewRenderedScale = computed(() => previewFitScale.value * previewScale.value);
 
@@ -252,6 +312,8 @@ onMounted(() => {
       quillInstance.setText(props.note.content);
     }
   }
+  // 同步初始化产生的 DOM 变更，避免打开笔记时被当作编辑。
+  quillInstance.update("silent");
 
   quillInstance.on("text-change", () => {
     if (!isUpdating) {
@@ -261,6 +323,10 @@ onMounted(() => {
   });
 
   quillInstance.root.addEventListener("click", handleEditorClick);
+  quillInstance.root.addEventListener("mouseover", handleImageMouseOver);
+  quillInstance.root.addEventListener("mouseout", handleImageMouseOut);
+  quillInstance.root.addEventListener("scroll", hideImageActions);
+  window.addEventListener("resize", hideImageActions);
   ipcRenderer.on("undo-text-editor", handleContextMenuUndo);
   document.addEventListener("keydown", handlePreviewKeydown);
   window.addEventListener("pointermove", movePreviewDrag, { passive: false });
@@ -387,6 +453,7 @@ watch(
 const handleEditorClick = (event) => {
   if (!(event.target instanceof HTMLImageElement)) return;
 
+  hideImageActions();
   const images = Array.from(quillInstance.root.querySelectorAll("img"));
   const imageIndex = images.indexOf(event.target);
   if (imageIndex === -1) return;
@@ -396,6 +463,36 @@ const handleEditorClick = (event) => {
   resetPreviewImageSize();
   resetPreviewTransform();
   imagePreviewVisible.value = true;
+};
+
+const hideImageActions = () => {
+  hoveredImage.value = null;
+};
+
+const handleImageMouseOver = (event) => {
+  if (!(event.target instanceof HTMLImageElement)) return;
+  const image = event.target;
+  const rect = image.getBoundingClientRect();
+  const editorRect = quillInstance.root.getBoundingClientRect();
+  const right = Math.min(rect.right, editorRect.right, window.innerWidth);
+  const top = Math.max(rect.top, editorRect.top, 0);
+  if (right <= rect.left || top >= rect.bottom) return;
+  hoveredImage.value = image;
+  imageActionsStyle.value = {
+    left: `${Math.max(editorRect.left, right - 66)}px`,
+    top: `${top + 4}px`,
+  };
+};
+
+const handleImageMouseOut = (event) => {
+  if (event.target !== hoveredImage.value) return;
+  if (imageActionsRef.value?.contains(event.relatedTarget)) return;
+  hideImageActions();
+};
+
+const handleImageActionsLeave = (event) => {
+  if (event.relatedTarget === hoveredImage.value) return;
+  hideImageActions();
 };
 
 const switchPreviewImage = (direction) => {
@@ -444,6 +541,70 @@ const handlePreviewImageLoad = () => {
 
   previewNaturalWidth.value = image.naturalWidth;
   previewNaturalHeight.value = image.naturalHeight;
+};
+
+const copyInlineImage = async () => {
+  const image = hoveredImage.value;
+  if (!image?.complete || !image.naturalWidth) {
+    ElMessage.warning("图片尚未加载完成");
+    return;
+  }
+
+  try {
+    let imageData = image.currentSrc || image.src;
+    if (!imageData.startsWith("data:image/")) {
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("无法读取图片");
+      context.drawImage(image, 0, 0);
+      imageData = canvas.toDataURL("image/png");
+    }
+
+    const result = await ipcRenderer.invoke("copy-image-to-clipboard", imageData);
+    if (!result.success) throw new Error(result.error);
+    ElMessage.success("图片已复制");
+  } catch (error) {
+    ElMessage.error(`复制图片失败：${error.message}`);
+  }
+};
+
+const deleteInlineImage = async () => {
+  const editor = quillInstance;
+  const noteId = props.note.id;
+  const image = hoveredImage.value;
+  if (!editor || !image) {
+    ElMessage.warning("未找到要删除的图片");
+    return;
+  }
+
+  try {
+    await ElMessageBox.confirm("确定要从笔记中删除这张图片吗？", "删除图片", {
+      confirmButtonText: "删除",
+      cancelButtonText: "取消",
+      type: "warning",
+    });
+  } catch {
+    return;
+  }
+
+  if (props.note.id !== noteId || quillInstance !== editor || !editor.root.contains(image)) {
+    ElMessage.warning("笔记内容已变化，请重新选择图片");
+    return;
+  }
+  const blot = Quill.find(image);
+  if (!blot) {
+    ElMessage.error("未找到要删除的图片");
+    return;
+  }
+  const index = editor.getIndex(blot);
+  editor.history.cutoff();
+  editor.deleteText(index, 1, "user");
+  editor.history.cutoff();
+
+  hideImageActions();
+  ElMessage.success("图片已删除");
 };
 
 const updatePreviewScale = (nextScale, pointerX = 0, pointerY = 0) => {
@@ -625,6 +786,8 @@ watch(
   () => props.note.id,
   (newId, oldId) => {
     if (quillInstance && newId !== oldId) {
+      if (imagePreviewVisible.value) closeImagePreview();
+      hideImageActions();
       isUpdating = true;
       quillInstance.setText("");
 
@@ -636,6 +799,7 @@ watch(
         }
       }
 
+      quillInstance.update("silent");
       quillInstance.setSelection(0, 0);
       isUpdating = false;
       refreshSearchResults(true);
@@ -645,8 +809,13 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  previewStageObserver?.disconnect();
   clearTimeout(searchSelectTimer);
   quillInstance?.root.removeEventListener("click", handleEditorClick);
+  quillInstance?.root.removeEventListener("mouseover", handleImageMouseOver);
+  quillInstance?.root.removeEventListener("mouseout", handleImageMouseOut);
+  quillInstance?.root.removeEventListener("scroll", hideImageActions);
+  window.removeEventListener("resize", hideImageActions);
   ipcRenderer.removeListener("undo-text-editor", handleContextMenuUndo);
   document.removeEventListener("keydown", handlePreviewKeydown);
   window.removeEventListener("pointermove", movePreviewDrag);
@@ -662,6 +831,44 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   background: var(--surface-bg);
+}
+
+.inline-image-actions {
+  position: fixed;
+  z-index: 10;
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--panel-bg);
+  box-shadow: 0 2px 8px var(--shadow-soft);
+}
+
+.image-actions-enter-active,
+.image-actions-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.image-actions-enter-from,
+.image-actions-leave-to {
+  opacity: 0;
+  transform: translateY(5px) scale(0.96);
+}
+
+.image-actions-leave-active {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-actions-enter-active,
+  .image-actions-leave-active {
+    transition: none;
+  }
+}
+
+.inline-image-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .content-search-bar {
@@ -802,12 +1009,31 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
 }
 
+:global(.image-preview-dialog.el-dialog) {
+  display: flex;
+  flex-direction: column;
+  height: 96vh;
+  margin: 2vh auto;
+}
+
+:global(.image-preview-dialog .el-dialog__header) {
+  flex: none;
+}
+
+:global(.image-preview-dialog .el-dialog__body) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .image-preview-content {
   position: relative;
   display: flex;
+  flex: 1;
   align-items: center;
   justify-content: center;
-  min-height: 360px;
+  min-height: 0;
   padding: 0 56px;
 }
 
@@ -816,8 +1042,9 @@ onBeforeUnmount(() => {
   flex: 1;
   align-items: center;
   justify-content: center;
-  min-height: 360px;
-  max-height: 78vh;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   cursor: zoom-in;
   touch-action: none;
@@ -858,6 +1085,7 @@ onBeforeUnmount(() => {
 
 .image-preview-controls {
   display: flex;
+  flex: none;
   justify-content: center;
   flex-wrap: wrap;
   gap: 8px;
