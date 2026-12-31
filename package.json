@@ -1,0 +1,72 @@
+{
+  "name": "note-keeper",
+  "version": "1.0.22",
+  "description": "一个功能完善的桌面笔记应用",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "electron:dev": "concurrently \"npm run dev\" \"wait-on http://localhost:5173 && electron .\"",
+    "electron:build": "vite build && electron-builder",
+    "pack": "npm run build && electron-packager . NoteKeeper --platform=win32 --arch=x64 --icon=icon.ico --out=release --overwrite --asar"
+  },
+  "keywords": [
+    "electron",
+    "vue",
+    "notes"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.0.0",
+    "concurrently": "^8.2.2",
+    "electron": "^28.0.0",
+    "electron-builder": "^24.9.1",
+    "electron-packager": "^17.1.2",
+    "vite": "^5.0.0",
+    "wait-on": "^7.2.0"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.1",
+    "electron-updater": "^6.8.11",
+    "element-plus": "^2.5.0",
+    "fabric": "^5.3.0",
+    "html2canvas": "^1.4.1",
+    "pinia": "^2.1.7",
+    "quill": "^2.0.3",
+    "vue": "^3.4.0"
+  },
+  "build": {
+    "appId": "com.notekeeper.app",
+    "productName": "NoteKeeper",
+    "electronDist": "node_modules/electron/dist",
+    "publish": {
+      "provider": "github",
+      "owner": "himushroom",
+      "repo": "note-keeper"
+    },
+    "directories": {
+      "output": "dist_electron",
+      "buildResources": "."
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "icon.ico",
+      "icon.png"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NoteKeeper"
+    }
+  }
+}
