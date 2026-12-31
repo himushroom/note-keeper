@@ -72,7 +72,7 @@
         <el-tooltip content="画笔颜色" placement="top">
           <el-color-picker
             v-model="brushColor"
-            @change="changeBrushColor"
+            @change="handleBrushColorChange"
             size="small"
           />
         </el-tooltip>
@@ -123,14 +123,14 @@
       </el-tooltip>
     </div>
 
-    <div class="canvas-wrapper" ref="canvasWrapper">
+    <div class="canvas-wrapper" ref="canvasWrapper" tabindex="0">
       <canvas ref="canvasRef"></canvas>
     </div>
 
     <div class="shortcuts-hint">
       <el-text size="small" type="info">
         快捷键: V(选择) | P(铅笔) | L(直线) | R(矩形) | C(圆形) | T(文字) | E(橡皮擦)
-        | Ctrl+Z(撤销) | Ctrl+Y(重做)
+        | Ctrl+Z(撤销) | Ctrl+Y(重做) | 选中后 Delete(删除)、方向键(移动)
       </el-text>
     </div>
   </div>
@@ -171,7 +171,6 @@ const canvasRef = ref(null);
 const canvasWrapper = ref(null);
 const canvas = ref(null);
 const currentTool = ref("pencil");
-const brushColor = ref("#000000");
 const brushWidth = ref(5);
 
 const defaultCanvasBackground = computed(() => {
@@ -179,9 +178,11 @@ const defaultCanvasBackground = computed(() => {
 });
 
 const backgroundColor = ref(defaultCanvasBackground.value);
+const brushColor = ref(theme.value === "dark" ? "#f3f4f6" : "#000000");
 
 let isDrawing = false;
 let currentShape = null;
+let hasCustomBrushColor = false;
 
 onMounted(() => {
   initCanvas();
@@ -199,15 +200,43 @@ onBeforeUnmount(() => {
 watch(
   () => props.note.id,
   () => {
+    hasCustomBrushColor = false;
     loadCanvasData();
   },
 );
 
 watch(theme, () => {
-  if (!canvas.value || props.note.canvasData) return;
-  backgroundColor.value = defaultCanvasBackground.value;
-  applyCanvasBackground(backgroundColor.value, false);
+  if (!canvas.value) return;
+  if (!props.note.canvasData) {
+    applyCanvasBackground(defaultCanvasBackground.value, false);
+  }
+  syncDefaultBrushColor();
 });
+
+const getDefaultBrushColor = (background) => {
+  if (typeof background !== "string") {
+    return theme.value === "dark" ? "#f3f4f6" : "#000000";
+  }
+
+  const [red, green, blue, alpha] = new fabric.Color(background).getSource();
+  const fallback = theme.value === "dark" ? [17, 24, 39] : [255, 255, 255];
+  const opacity = alpha ?? 1;
+  const brightness =
+    (red * opacity + fallback[0] * (1 - opacity)) * 0.299 +
+    (green * opacity + fallback[1] * (1 - opacity)) * 0.587 +
+    (blue * opacity + fallback[2] * (1 - opacity)) * 0.114;
+
+  return brightness < 160 ? "#f3f4f6" : "#000000";
+};
+
+const syncDefaultBrushColor = () => {
+  if (!hasCustomBrushColor) {
+    brushColor.value = getDefaultBrushColor(backgroundColor.value);
+    if (currentTool.value !== "eraser" && canvas.value?.freeDrawingBrush) {
+      canvas.value.freeDrawingBrush.color = brushColor.value;
+    }
+  }
+};
 
 const initCanvas = () => {
   const wrapper = canvasWrapper.value;
@@ -220,6 +249,7 @@ const initCanvas = () => {
     isDrawingMode: true,
     backgroundColor: backgroundColor.value,
     selection: false,
+    skipTargetFind: true,
   });
 
   canvas.value.freeDrawingBrush.color = brushColor.value;
@@ -256,11 +286,17 @@ const loadCanvasData = () => {
 
   const storedBackground = getStoredBackground();
   backgroundColor.value = storedBackground;
+  syncDefaultBrushColor();
 
   if (props.note.canvasData) {
     try {
       canvas.value.loadFromJSON(props.note.canvasData, () => {
         canvas.value.backgroundColor = storedBackground;
+        if (currentTool.value === "select") {
+          canvas.value.getObjects().forEach((object) => {
+            object.set("selectable", true);
+          });
+        }
         canvas.value.renderAll();
       });
     } catch (error) {
@@ -286,6 +322,16 @@ const saveCanvas = () => {
 
 const setTool = (tool) => {
   currentTool.value = tool;
+  canvas.value.skipTargetFind = !["select", "text"].includes(tool);
+
+  if (tool === "select") {
+    canvas.value.getObjects().forEach((object) => {
+      object.set("selectable", true);
+    });
+  } else {
+    canvas.value.discardActiveObject();
+    canvas.value.requestRenderAll();
+  }
 
   if (tool === "select") {
     canvas.value.isDrawingMode = false;
@@ -309,6 +355,10 @@ const setTool = (tool) => {
 };
 
 const handleMouseDown = (options) => {
+  if (currentTool.value === "select" && !canvas.value.getActiveObject()?.isEditing) {
+    canvasWrapper.value?.focus({ preventScroll: true });
+  }
+
   if (["pencil", "eraser", "select"].includes(currentTool.value)) {
     return;
   }
@@ -322,7 +372,7 @@ const handleMouseDown = (options) => {
       currentShape = new fabric.Line([x, y, x, y], {
         stroke: brushColor.value,
         strokeWidth: brushWidth.value,
-        selectable: false,
+        selectable: true,
       });
       break;
     case "rect":
@@ -334,7 +384,7 @@ const handleMouseDown = (options) => {
         fill: "transparent",
         stroke: brushColor.value,
         strokeWidth: brushWidth.value,
-        selectable: false,
+        selectable: true,
       });
       break;
     case "circle":
@@ -345,7 +395,7 @@ const handleMouseDown = (options) => {
         fill: "transparent",
         stroke: brushColor.value,
         strokeWidth: brushWidth.value,
-        selectable: false,
+        selectable: true,
       });
       break;
     case "text": {
@@ -413,6 +463,12 @@ const changeBrushColor = (color) => {
   }
 };
 
+const handleBrushColorChange = (color) => {
+  if (!color) return;
+  hasCustomBrushColor = true;
+  changeBrushColor(color);
+};
+
 const changeBrushWidth = (width) => {
   if (canvas.value?.freeDrawingBrush) {
     canvas.value.freeDrawingBrush.width =
@@ -423,6 +479,7 @@ const changeBrushWidth = (width) => {
 const changeBackground = (color) => {
   if (!color) return;
   applyCanvasBackground(color);
+  syncDefaultBrushColor();
   if (currentTool.value === "eraser" && canvas.value?.freeDrawingBrush) {
     canvas.value.freeDrawingBrush.color = color;
   }
@@ -450,6 +507,54 @@ const clearCanvas = async () => {
 };
 
 const handleKeydown = (e) => {
+  const target = e.target;
+  const isInputTarget =
+    target instanceof Element &&
+    target.closest(
+      "input, textarea, select, button, [contenteditable='true'], [role='textbox'], [role='dialog']",
+    );
+  const activeObject = canvas.value?.getActiveObject();
+  if (e.defaultPrevented || e.isComposing || isInputTarget || activeObject?.isEditing) {
+    return;
+  }
+
+  if (
+    currentTool.value === "select" &&
+    activeObject &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey
+  ) {
+    if (e.key === "Delete") {
+      e.preventDefault();
+      const selectedObjects = canvas.value.getActiveObjects();
+      canvas.value.discardActiveObject();
+      selectedObjects.forEach((object) => canvas.value.remove(object));
+      canvas.value.requestRenderAll();
+      return;
+    }
+
+    const directions = {
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+    };
+    const direction = directions[e.key];
+    if (direction) {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      activeObject.set({
+        left: activeObject.left + direction[0] * step,
+        top: activeObject.top + direction[1] * step,
+      });
+      activeObject.setCoords();
+      canvas.value.requestRenderAll();
+      saveCanvas();
+      return;
+    }
+  }
+
   if (e.ctrlKey && e.key === "z") {
     e.preventDefault();
     undo();

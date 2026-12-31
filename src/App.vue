@@ -1,6 +1,6 @@
 <template>
   <div class="app-container">
-    <TitleBar @settings="showSettings = true" />
+    <TitleBar :app-version="appVersion" @settings="showSettings = true" />
 
     <div class="app-body">
       <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
@@ -83,6 +83,19 @@
             @change="handleToggleAutoLaunch"
           />
         </div>
+        <div class="settings-item">
+          <div class="settings-item-info">
+            <span class="settings-item-label">当前版本</span>
+          </div>
+          <div class="settings-version-actions">
+            <span class="settings-item-desc">
+              {{ appVersion || (versionError ? "读取失败" : "读取中...") }}
+            </span>
+            <el-button link type="primary" @click="checkForUpdates">
+              检查更新
+            </el-button>
+          </div>
+        </div>
       </div>
     </el-dialog>
   </div>
@@ -95,6 +108,7 @@ import NoteList from "./components/NoteList.vue";
 import NoteEditor from "./components/NoteEditor.vue";
 import TitleBar from "./components/TitleBar.vue";
 import { storeToRefs } from "pinia";
+import { ElMessage } from "element-plus";
 import {
   DocumentAdd,
   Brush,
@@ -105,12 +119,33 @@ import {
   View,
 } from "@element-plus/icons-vue";
 
+const { ipcRenderer } = window.require("electron");
 const notesStore = useNotesStore();
 const { currentNote, alwaysOnTop, windowOpacity, autoLaunch } =
   storeToRefs(notesStore);
 
 const sidebarCollapsed = ref(false);
 const showSettings = ref(false);
+const appVersion = ref("");
+const versionError = ref(false);
+
+const loadAppVersion = async () => {
+  try {
+    appVersion.value = await ipcRenderer.invoke("get-app-version");
+  } catch (error) {
+    console.error("读取应用版本失败：", error);
+    versionError.value = true;
+  }
+};
+
+const checkForUpdates = async () => {
+  try {
+    await ipcRenderer.invoke("check-for-updates");
+  } catch (error) {
+    console.error("检查更新失败：", error);
+    ElMessage.error("无法检查更新，请稍后重试");
+  }
+};
 
 const toggleSidebar = () => {
   sidebarCollapsed.value = !sidebarCollapsed.value;
@@ -137,6 +172,7 @@ const formatOpacity = (value) => {
 };
 
 onMounted(async () => {
+  loadAppVersion();
   await notesStore.loadTheme();
   await notesStore.loadNotes();
   await notesStore.loadAutoLaunch();
@@ -314,6 +350,12 @@ onMounted(async () => {
 .settings-item-desc {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.settings-version-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .float-control-enter-active,

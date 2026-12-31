@@ -418,6 +418,19 @@ body {
   color: var(--text-primary) !important;
 }
 
+body[data-theme="dark"] .el-empty {
+  --el-empty-fill-color-0: #27364c;
+  --el-empty-fill-color-1: #526782;
+  --el-empty-fill-color-2: #435772;
+  --el-empty-fill-color-3: #304159;
+  --el-empty-fill-color-4: #354862;
+  --el-empty-fill-color-5: #3b4e68;
+  --el-empty-fill-color-6: #30425b;
+  --el-empty-fill-color-7: #29394f;
+  --el-empty-fill-color-8: #364a64;
+  --el-empty-fill-color-9: #233247;
+}
+
 .el-empty__description,
 .el-form-item__label,
 .el-switch__label,

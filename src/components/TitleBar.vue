@@ -2,6 +2,7 @@
   <div class="title-bar">
     <div class="title-bar-drag">
       <span class="title-bar-name">NoteKeeper</span>
+      <span v-if="appVersion" class="title-bar-version">v{{ appVersion }}</span>
     </div>
 
     <div class="title-bar-controls">
@@ -70,6 +71,13 @@ import { Setting, Moon, Sunny } from "@element-plus/icons-vue";
 import { useNotesStore } from "../stores/notes";
 
 const { ipcRenderer } = window.require("electron");
+
+defineProps({
+  appVersion: {
+    type: String,
+    default: "",
+  },
+});
 
 defineEmits(["settings"]);
 
@@ -149,6 +157,14 @@ onUnmounted(() => {
   color: var(--titlebar-text);
   letter-spacing: 0.4px;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.title-bar-version {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--titlebar-text);
+  opacity: 0.6;
 }
 
 .title-bar-controls {

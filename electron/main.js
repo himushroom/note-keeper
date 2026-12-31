@@ -94,6 +94,13 @@ function createWindow() {
 
     const template = params.isEditable
       ? [
+          params.formControlType === "none"
+            ? {
+                label: "撤销",
+                click: () => mainWindow.webContents.send("undo-text-editor"),
+              }
+            : { label: "撤销", role: "undo", enabled: params.editFlags.canUndo },
+          { type: "separator" },
           { label: "剪切", role: "cut", enabled: params.editFlags.canCut },
           { label: "复制", role: "copy", enabled: params.editFlags.canCopy },
           { label: "粘贴", role: "paste", enabled: params.editFlags.canPaste },
@@ -252,6 +259,13 @@ ipcMain.handle("window-is-maximized", () => {
 // IPC 处理：关闭（隐藏到托盘）
 ipcMain.handle("window-close", () => {
   mainWindow.hide();
+});
+
+// IPC 处理：获取当前应用版本
+ipcMain.handle("get-app-version", () => app.getVersion());
+
+ipcMain.handle("check-for-updates", () => {
+  updater.checkForUpdates(true);
 });
 
 // IPC 处理：获取开机自启状态

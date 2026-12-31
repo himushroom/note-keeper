@@ -79,6 +79,9 @@ export const useNotesStore = defineStore("notes", () => {
         type: note.type,
         title: note.title,
         content: note.content,
+        ...(note.type === "text"
+          ? { markdownAutoConvert: note.markdownAutoConvert !== false }
+          : {}),
         canvasData: note.canvasData,
         category: note.category || null,
         attachments,
@@ -99,6 +102,7 @@ export const useNotesStore = defineStore("notes", () => {
       type,
       title: "新笔记",
       content: type === "text" ? "" : null,
+      ...(type === "text" ? { markdownAutoConvert: true } : {}),
       canvasData:
         type === "canvas"
           ? {
@@ -122,11 +126,10 @@ export const useNotesStore = defineStore("notes", () => {
   const updateNote = (id, updates) => {
     const index = notes.value.findIndex((n) => n.id === id);
     if (index !== -1) {
-      notes.value[index] = {
-        ...notes.value[index],
+      Object.assign(notes.value[index], {
         ...updates,
         updatedAt: new Date().toISOString(),
-      };
+      });
       saveNotesToFile();
     }
   };

@@ -73,7 +73,14 @@ npm run electron:build
 发布新版本：
 
 1. 提高 `package.json` 中的版本号，并同步更新 `package-lock.json`。
-2. 执行 `npm run electron:build -- --publish never`，生成安装包和更新信息。
+2. 执行以下命令，生成安装包和更新信息：
+
+   ```powershell
+   npm run build
+   node_modules\.bin\electron-builder.cmd --publish never '--config.npmRebuild=false'
+   ```
+
+   Fabric 的 Node 原生画布依赖不用于应用中的浏览器画板，因此打包时跳过原生依赖重编译。
 3. 在 [GitHub Releases](https://github.com/himushroom/note-keeper/releases) 创建与版本号对应的标签，例如 `v1.0.22`。
 4. 将 `dist_electron` 中生成的安装程序、`latest.yml` 和对应的 `.blockmap` 文件上传到 Release，再发布正式版本。
 

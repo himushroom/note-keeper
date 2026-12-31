@@ -32,7 +32,27 @@
       <el-text size="small" type="info">
         快捷键: Ctrl+B(加粗) | Ctrl+I(斜体) | Ctrl+U(下划线) | Ctrl+S(保存)
       </el-text>
+      <div class="markdown-controls">
+        <span>Markdown 自动转换</span>
+        <el-switch
+          :model-value="markdownAutoConvert"
+          size="small"
+          aria-label="Markdown 自动转换"
+          @change="handleMarkdownAutoConvertChange"
+        />
+        <el-button
+          :icon="QuestionFilled"
+          text
+          circle
+          size="small"
+          aria-label="Markdown 自动转换说明"
+          title="查看 Markdown 自动转换说明"
+          @click="markdownHelpVisible = true"
+        />
+      </div>
     </div>
+
+    <MarkdownHelpDialog v-model="markdownHelpVisible" />
 
     <el-dialog
       v-model="imagePreviewVisible"
@@ -113,6 +133,8 @@ import "quill/dist/quill.snow.css";
 import { storeToRefs } from "pinia";
 import { useNotesStore } from "../stores/notes";
 import { ElMessage } from "element-plus";
+import { createMarkdownBindings } from "./text-editor/markdown-shortcuts.mjs";
+import MarkdownHelpDialog from "./text-editor/MarkdownHelpDialog.vue";
 import {
   Search,
   ArrowUp,
@@ -124,7 +146,10 @@ import {
   RefreshLeft,
   RefreshRight,
   Refresh,
+  QuestionFilled,
 } from "@element-plus/icons-vue";
+
+const { ipcRenderer } = window.require("electron");
 
 const props = defineProps({
   note: {
@@ -153,6 +178,8 @@ const previewTranslateY = ref(0);
 const previewNaturalWidth = ref(0);
 const previewNaturalHeight = ref(0);
 const isPreviewDragging = ref(false);
+const markdownHelpVisible = ref(false);
+const markdownAutoConvert = computed(() => props.note.markdownAutoConvert !== false);
 let quillInstance = null;
 let isUpdating = false;
 let searchSelectTimer = null;
@@ -191,12 +218,20 @@ const quillOptions = {
   placeholder:
     "开始记录你的想法...\n\n快捷键提示：\n• Ctrl+B: 加粗\n• Ctrl+I: 斜体\n• Ctrl+U: 下划线\n• Ctrl+S: 保存",
   modules: {
+    keyboard: {
+      bindings: createMarkdownBindings(
+        Quill.import("delta"),
+        () => markdownAutoConvert.value,
+        Quill.import("modules/keyboard").DEFAULTS.bindings["list autofill"],
+      ),
+    },
     toolbar: {
       container: [
         [{ header: [1, 2, 3, false] }],
         ["bold", "italic", "underline", "strike"],
         [{ color: [] }, { background: [] }],
         [{ list: "ordered" }, { list: "bullet" }],
+        ["blockquote", "code-block"],
         [{ align: [] }],
         ["link", "image"],
         ["clean"],
@@ -226,6 +261,7 @@ onMounted(() => {
   });
 
   quillInstance.root.addEventListener("click", handleEditorClick);
+  ipcRenderer.on("undo-text-editor", handleContextMenuUndo);
   document.addEventListener("keydown", handlePreviewKeydown);
   window.addEventListener("pointermove", movePreviewDrag, { passive: false });
   window.addEventListener("pointerup", endPreviewDrag);
@@ -246,6 +282,14 @@ onMounted(() => {
 
   quillInstance.focus();
 });
+
+const handleMarkdownAutoConvertChange = (enabled) => {
+  emit("update", { markdownAutoConvert: enabled });
+};
+
+const handleContextMenuUndo = () => {
+  quillInstance?.history.undo();
+};
 
 const refreshSearchResults = (shouldLocate = false) => {
   const keyword = searchKeyword.value.trim();
@@ -559,6 +603,8 @@ const setChineseTooltips = () => {
     .querySelector(".ql-underline")
     ?.setAttribute("title", "下划线 (Ctrl+U)");
   toolbar.querySelector(".ql-strike")?.setAttribute("title", "删除线");
+  toolbar.querySelector(".ql-blockquote")?.setAttribute("title", "引用");
+  toolbar.querySelector(".ql-code-block")?.setAttribute("title", "代码块");
   toolbar.querySelector(".ql-color")?.setAttribute("title", "字体颜色");
   toolbar.querySelector(".ql-background")?.setAttribute("title", "背景颜色");
 
@@ -601,6 +647,7 @@ watch(
 onBeforeUnmount(() => {
   clearTimeout(searchSelectTimer);
   quillInstance?.root.removeEventListener("click", handleEditorClick);
+  ipcRenderer.removeListener("undo-text-editor", handleContextMenuUndo);
   document.removeEventListener("keydown", handlePreviewKeydown);
   window.removeEventListener("pointermove", movePreviewDrag);
   window.removeEventListener("pointerup", endPreviewDrag);
@@ -728,10 +775,23 @@ onBeforeUnmount(() => {
 }
 
 .shortcuts-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   padding: 10px 20px;
   background: var(--panel-subtle-bg);
   border-top: 1px solid var(--border-color);
   text-align: center;
+}
+
+.markdown-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .image-preview-header {
